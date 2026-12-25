@@ -155,6 +155,26 @@
       transition: color .3s, box-shadow .3s;
     }
     .back:hover, .back:focus-visible { color: var(--snow); box-shadow: 0 0 0 1px rgba(220, 196, 154, .6); }
+    /* the first screen: her tap opens it and starts the music */
+    .gate {
+      position: fixed; inset: 0; z-index: 5;
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1.1rem;
+      padding: 2rem; text-align: center; cursor: pointer;
+      background: radial-gradient(ellipse at 50% 45%, rgba(11, 15, 36, .7), rgba(4, 5, 13, .92));
+      transition: opacity 1.2s var(--ease), visibility 0s 1.2s;
+    }
+    .is-open .gate { opacity: 0; visibility: hidden; }
+    .gate__star { width: 26px; height: 26px; color: var(--gold); animation: twinkle 3s ease-in-out infinite; }
+    @keyframes twinkle { 50% { opacity: .45; transform: scale(.85); } }
+    .gate__line { margin: 0; font: italic 400 clamp(1.7rem, 7vw, 2.6rem)/1.2 var(--serif); color: var(--snow); }
+    .gate__open {
+      min-height: 48px; padding: .8rem 1.7rem; margin-top: .4rem;
+      border: 0; border-radius: 999px; cursor: pointer;
+      font: 500 .85rem var(--mono); color: var(--night); background: var(--gold);
+    }
+    .gate__hint { margin: 0; font: 400 .72rem var(--mono); color: rgba(243, 236, 226, .5); }
+    body:not(.is-open) .term, body:not(.is-open) .music, body:not(.is-open) .back { opacity: 0; }
+
     .music {
       position: fixed; top: max(1rem, env(safe-area-inset-top)); right: 1rem; z-index: 3;
       display: inline-flex; align-items: center; gap: .45rem;
@@ -178,7 +198,8 @@
       .wish__merry, .wish__name, .wish__star, .wish__hint, .wish__line .s { opacity: 1; transform: none; filter: none; transition: none; }
       .wish__name { animation: none; background-position: 40% 0; }
       .halo, .photo, #portrait { transition: none; }
-      .music { animation: none; }
+      .music, .gate__star { animation: none; }
+      .gate { transition: none; }
     }
   </style>
 </head>
@@ -191,6 +212,13 @@
   <h1 class="visually-hidden">Grace, Merry Christmas!</h1>
   <p class="visually-hidden">A portrait of Grace forms out of falling snow, made of thousands of little lights.</p>
   <p class="visually-hidden">I hope this beautiful season brings you happiness, peace, good health and countless reasons to smile. May this coming year be filled with wonderful opportunities and beautiful memories. Keep being the wonderful person you are. Enjoy your Christmas!</p>
+
+  <div class="gate" id="gate">
+    <svg class="gate__star" viewBox="0 0 32 32" aria-hidden="true"><path d="M16 2l2.8 11.2L30 16l-11.2 2.8L16 30l-2.8-11.2L2 16l11.2-2.8z" fill="currentColor"/></svg>
+    <p class="gate__line">A little something for you</p>
+    <button class="gate__open" id="open" type="button">Tap to open</button>
+    <p class="gate__hint">Turn your sound on</p>
+  </div>
 
   <div class="term" id="term" aria-hidden="true">
     <div class="term__bar"><i></i><i></i><i></i></div>
@@ -590,38 +618,37 @@
         setTimeout(() => { if (!playing) actx.suspend(); }, 900);
       }
     }
-    musicBtn.addEventListener("click", () => { disarm(); setMusic(!playing); });
-
-    // Browsers only allow sound after a first touch, click or key press. So: try right away
-    // (some allow it), otherwise start on her first touch anywhere. Pausing turns this off.
-    const GESTURES = ["pointerdown", "pointerup", "touchend", "click", "keydown"];
-    function disarm() { GESTURES.forEach((g) => removeEventListener(g, onGesture, true)); }
-    function onGesture(e) {
-      if (e.target.closest && e.target.closest("#music, a")) return; // the button and links do their own thing
-      if (!actx) setupAudio();
-      actx.resume().then(() => { if (actx.state === "running" && !playing) { disarm(); setMusic(true); } }).catch(() => {});
-    }
-    function autoplay() {
-      setupAudio(); nextLoop = 0.15;
-      GESTURES.forEach((g) => addEventListener(g, onGesture, true));
-      actx.resume().then(() => { if (actx.state === "running" && !playing) { disarm(); setMusic(true); } }).catch(() => {});
-    }
-    autoplay();
+    musicBtn.addEventListener("click", () => setMusic(!playing));
     // quiet while she's in another app or tab, back when she returns
     document.addEventListener("visibilitychange", () => { if (actx && playing) document.hidden ? actx.suspend() : actx.resume(); });
 
     /* ---------- go ---------- */
-    img.onload = async () => {
-      size(); makeSnow(); sample();
-      if (reduce) { drawStill(); wishEl.classList.add("is-wishing"); document.body.classList.add("is-bloom", "is-clear"); finished = true; return; }
+    // snow falls behind the "Tap to open" screen; the show waits for her tap
+    const ready = new Promise((done) => {
+      img.onload = () => {
+        size(); makeSnow(); sample();
+        if (reduce) drawStill(); else { t0 = performance.now() + 1e9; requestAnimationFrame(frame); }
+        done();
+      };
+    });
+    let opened = false;
+    async function open() {
+      if (opened) return;
+      opened = true;
+      // phones only allow sound from inside a tap, so the music starts here, with the show
+      try { if (navigator.audioSession) navigator.audioSession.type = "playback"; } catch (e) { /* older browsers */ } // plays on a silenced iPhone too
+      setMusic(true);
+      document.body.classList.add("is-open");
+      await ready;
+      if (reduce) { wishEl.classList.add("is-wishing"); document.body.classList.add("is-bloom", "is-clear"); finished = true; return; }
       t0 = performance.now();
-      requestAnimationFrame(frame); // snow falls behind the terminal from the start
-      const typed = (document.fonts ? document.fonts.ready : Promise.resolve()).then(typeTerminal);
-      await typed;
+      await (document.fonts ? document.fonts.ready : Promise.resolve());
+      await typeTerminal();
       termEl.classList.add("is-done");
       // keep the timeline in step with however long typing took
       t0 = performance.now() - T_SNOW;
-    };
+    }
+    document.getElementById("gate").addEventListener("click", open);
     img.src = PORTRAIT;
   })();
   </script>
