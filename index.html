@@ -155,6 +155,21 @@
       transition: color .3s, box-shadow .3s;
     }
     .back:hover, .back:focus-visible { color: var(--snow); box-shadow: 0 0 0 1px rgba(220, 196, 154, .6); }
+    .music {
+      position: fixed; top: max(1rem, env(safe-area-inset-top)); right: 1rem; z-index: 3;
+      display: inline-flex; align-items: center; gap: .45rem;
+      min-height: 44px; padding: .55rem 1.05rem;
+      border: 0; border-radius: 999px; cursor: pointer;
+      font: 400 .75rem var(--mono);
+      color: var(--gold);
+      background: rgba(4, 5, 13, .5);
+      box-shadow: 0 0 0 1px rgba(220, 196, 154, .45);
+      transition: color .3s, box-shadow .3s;
+      animation: call 2.6s ease-in-out infinite;
+    }
+    .music[aria-pressed="true"], .music.was-played { animation: none; }
+    .music:hover { box-shadow: 0 0 0 1px rgba(240, 217, 168, .9); }
+    @keyframes call { 50% { box-shadow: 0 0 0 1px rgba(240, 217, 168, .8), 0 0 1.4rem rgba(240, 217, 168, .35); } }
     :focus-visible { outline: 2px solid var(--champagne); outline-offset: 3px; }
     .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
@@ -163,6 +178,7 @@
       .wish__merry, .wish__name, .wish__star, .wish__hint, .wish__line .s { opacity: 1; transform: none; filter: none; transition: none; }
       .wish__name { animation: none; background-position: 40% 0; }
       .halo, .photo, #portrait { transition: none; }
+      .music { animation: none; }
     }
   </style>
 </head>
@@ -189,6 +205,7 @@
     <p class="wish__hint" id="hint">Touch the lights. Tap to watch again.</p>
   </div>
 
+  <button class="music" id="music" type="button" aria-pressed="false">♪ <span id="musicLabel">Play music</span></button>
 
   <script>
   (() => {
@@ -483,7 +500,7 @@
     addEventListener("pointerout", (e) => { if (!e.relatedTarget) pointer.active = false; }); // left the window
     addEventListener("pointerup", (e) => { if (e.pointerType !== "mouse") pointer.active = false; });
     addEventListener("click", (e) => {
-      if (!finished || reduce || e.target.closest("a")) return;
+      if (!finished || reduce || e.target.closest("a, button")) return;
       // replay: send every light back up into the sky, then let it snow again
       finished = false;
       wishEl.classList.remove("is-wishing");
@@ -500,6 +517,82 @@
       clearTimeout(resizeT);
       resizeT = setTimeout(() => { size(); makeSnow(); sample(); if (reduce) drawStill(); }, 150);
     });
+
+    /* ---------- music: "Silent Night" (Gruber, 1818, public domain) as a music box ---------- */
+    // [note, beats]; 3/4 time, 24 bars
+    const MELODY = [
+      ["G4", 1.5], ["A4", .5], ["G4", 1], ["E4", 3], ["G4", 1.5], ["A4", .5], ["G4", 1], ["E4", 3],
+      ["D5", 2], ["D5", 1], ["B4", 3], ["C5", 2], ["C5", 1], ["G4", 3],
+      ["A4", 2], ["A4", 1], ["C5", 1.5], ["B4", .5], ["A4", 1], ["G4", 1.5], ["A4", .5], ["G4", 1], ["E4", 3],
+      ["A4", 2], ["A4", 1], ["C5", 1.5], ["B4", .5], ["A4", 1], ["G4", 1.5], ["A4", .5], ["G4", 1], ["E4", 3],
+      ["D5", 2], ["D5", 1], ["F5", 1.5], ["D5", .5], ["B4", 1], ["C5", 3], ["E5", 3],
+      ["C5", 1.5], ["G4", .5], ["E4", 1], ["G4", 1.5], ["F4", .5], ["D4", 1], ["C4", 6],
+    ];
+    // one chord per bar: root, fifth, third, played as a soft arpeggio underneath
+    const BARS = "C C C C G G C C F F C C F F C C G G C C C G C C".split(" ");
+    const CHORD = { C: ["C3", "G3", "E4"], F: ["F2", "C3", "A3"], G: ["G2", "D3", "B3"] };
+    const BEAT = 0.6, LOOP = 72 + 3; // seconds per beat; a bar of silence before it starts again
+    const midi = (n) => ({ C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 })[n[0]] + 12 * (+n[1] + 1);
+    const hz = (n) => 440 * Math.pow(2, (midi(n) - 69) / 12);
+    console.assert(MELODY.reduce((a, [, b]) => a + b, 0) === 72 && BARS.length === 24, "Silent Night should be 24 bars of 3/4");
+
+    const musicBtn = document.getElementById("music");
+    const musicLabel = document.getElementById("musicLabel");
+    let actx = null, master = null, bus = null, nextLoop = 0, scheduler = 0, playing = false;
+    function setupAudio() {
+      actx = new (window.AudioContext || window.webkitAudioContext)();
+      master = actx.createGain(); master.gain.value = 0; master.connect(actx.destination);
+      bus = actx.createGain(); bus.connect(master);
+      // a hall-like echo: decaying noise as the room
+      const verb = actx.createConvolver(), len = Math.round(actx.sampleRate * 3);
+      const ir = actx.createBuffer(2, len, actx.sampleRate);
+      for (let ch = 0; ch < 2; ch++) { const d = ir.getChannelData(ch); for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 3); }
+      verb.buffer = ir;
+      const wet = actx.createGain(); wet.gain.value = 0.42;
+      bus.connect(verb); verb.connect(wet); wet.connect(master);
+    }
+    function bell(f, t, vol, decay) {
+      // a music-box tine: a pure tone, a quiet octave and a faint bright overtone
+      for (const [mul, g] of [[1, 1], [2, 0.28], [4.07, 0.07]]) {
+        const o = actx.createOscillator(), v = actx.createGain();
+        o.type = "sine"; o.frequency.value = f * mul;
+        v.gain.setValueAtTime(0, t);
+        v.gain.linearRampToValueAtTime(vol * g, t + 0.006);
+        v.gain.exponentialRampToValueAtTime(0.0001, t + decay / mul ** 0.35);
+        o.connect(v); v.connect(bus);
+        o.start(t); o.stop(t + decay + 0.1);
+      }
+    }
+    function scheduleLoop(start) {
+      let b = 0;
+      for (const [n, len] of MELODY) { bell(hz(n), start + b * BEAT, 0.22, Math.max(1.6, len * BEAT * 1.6)); b += len; }
+      BARS.forEach((c, i) => CHORD[c].forEach((n, k) => bell(hz(n), start + (i * 3 + k) * BEAT, k ? 0.08 : 0.11, 2.4)));
+    }
+    function tick() {
+      // queue the next pass of the song a little before it is due
+      if (nextLoop < actx.currentTime) nextLoop = actx.currentTime + 0.1; // never queue notes in the past: they would all sound at once
+      while (nextLoop < actx.currentTime + 1.5) { scheduleLoop(nextLoop); nextLoop += LOOP * BEAT; }
+    }
+    function setMusic(on) {
+      playing = on;
+      musicBtn.setAttribute("aria-pressed", String(on));
+      musicBtn.classList.add("was-played");
+      musicLabel.textContent = on ? "Pause music" : "Play music";
+      if (on) {
+        if (!actx) { setupAudio(); nextLoop = actx.currentTime + 0.15; }
+        actx.resume();
+        master.gain.cancelScheduledValues(actx.currentTime);
+        master.gain.setTargetAtTime(0.8, actx.currentTime, 0.4); // fade in
+        tick(); scheduler = setInterval(tick, 500);
+      } else if (actx) {
+        clearInterval(scheduler);
+        master.gain.setTargetAtTime(0, actx.currentTime, 0.25);
+        setTimeout(() => { if (!playing) actx.suspend(); }, 900);
+      }
+    }
+    musicBtn.addEventListener("click", () => setMusic(!playing));
+    // quiet while she's in another app or tab, back when she returns
+    document.addEventListener("visibilitychange", () => { if (actx && playing) document.hidden ? actx.suspend() : actx.resume(); });
 
     /* ---------- go ---------- */
     img.onload = async () => {
