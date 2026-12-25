@@ -590,7 +590,23 @@
         setTimeout(() => { if (!playing) actx.suspend(); }, 900);
       }
     }
-    musicBtn.addEventListener("click", () => setMusic(!playing));
+    musicBtn.addEventListener("click", () => { disarm(); setMusic(!playing); });
+
+    // Browsers only allow sound after a first touch, click or key press. So: try right away
+    // (some allow it), otherwise start on her first touch anywhere. Pausing turns this off.
+    const GESTURES = ["pointerdown", "pointerup", "touchend", "click", "keydown"];
+    function disarm() { GESTURES.forEach((g) => removeEventListener(g, onGesture, true)); }
+    function onGesture(e) {
+      if (e.target.closest && e.target.closest("#music, a")) return; // the button and links do their own thing
+      if (!actx) setupAudio();
+      actx.resume().then(() => { if (actx.state === "running" && !playing) { disarm(); setMusic(true); } }).catch(() => {});
+    }
+    function autoplay() {
+      setupAudio(); nextLoop = 0.15;
+      GESTURES.forEach((g) => addEventListener(g, onGesture, true));
+      actx.resume().then(() => { if (actx.state === "running" && !playing) { disarm(); setMusic(true); } }).catch(() => {});
+    }
+    autoplay();
     // quiet while she's in another app or tab, back when she returns
     document.addEventListener("visibilitychange", () => { if (actx && playing) document.hidden ? actx.suspend() : actx.resume(); });
 
